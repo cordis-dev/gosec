@@ -11,7 +11,7 @@ import (
 	"github.com/securego/gosec/v2/issue"
 )
 
-// SSA reports a call at its opening parenthesis, so the span widens to the whole call.
+// SSA reports a call, composite literal or field at its `(`, `{` or `:`, so the span widens to the whole expression.
 func setIssueSpan(iss *issue.Issue, pkg *packages.Package) {
 	file := syntaxFileAt(pkg, iss.Pos)
 	if file == nil {
@@ -43,8 +43,19 @@ func syntaxFileAt(pkg *packages.Package, pos token.Pos) *ast.File {
 }
 
 func spanNode(path []ast.Node, pos token.Pos) ast.Node {
-	if call, ok := path[0].(*ast.CallExpr); ok && call.Lparen == pos {
-		return call
+	switch node := path[0].(type) {
+	case *ast.CallExpr:
+		if node.Lparen == pos {
+			return node
+		}
+	case *ast.CompositeLit:
+		if node.Lbrace == pos {
+			return node
+		}
+	case *ast.KeyValueExpr:
+		if node.Colon == pos {
+			return node
+		}
 	}
 	var widest ast.Node
 	for _, node := range path {
