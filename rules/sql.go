@@ -131,18 +131,7 @@ func isSafeFormatting(node ast.Node, ctx *gosec.Context) bool {
 	}
 
 	for _, arg := range call.Args[1:] {
-		tv, ok := ctx.Info.Types[arg]
-		if !ok || tv.Type == nil {
-			return false
-		}
-		if tv.Value != nil {
-			continue
-		}
-		basic, ok := tv.Type.Underlying().(*types.Basic)
-		if !ok || basic.Info()&(types.IsNumeric|types.IsBoolean) == 0 {
-			return false
-		}
-		if types.NewMethodSet(tv.Type).Lookup(nil, "Format") != nil {
+		if ctx.Info.Types[arg].Value == nil && !isPlainNumberOrBool(arg, ctx) {
 			return false
 		}
 	}
@@ -191,12 +180,6 @@ func isSafeConversion(node ast.Node, ctx *gosec.Context) bool {
 	return false
 }
 
-// isSafeOperand reports whether a concatenated operand is free of injection
-// risk: it resolves to a constant, or it is safe text.
-func isSafeOperand(node ast.Node, ctx *gosec.Context) bool {
-	return gosec.TryResolve(node, ctx) || isSafeText(node, ctx)
-}
-
 // isSafeText reports whether node is a constant, a safe formatting or
 // conversion call, or a concatenation of these, optionally parenthesized. It
 // relies on the type checker alone: a variable is not safe text, so looking
@@ -221,20 +204,10 @@ type sqlStrConcat struct {
 	sqlStatement
 }
 
-// findInjectionInBranch walks through a set of expressions and returns the first
-// binary expression containing a potential injection (non-constant operand).
-// This method assumes the branch already contains SQL syntax.
+// findInjectionInBranch returns the first binary expression that puts unproven text where the SQL expects a value.
 func (s *sqlStrConcat) findInjectionInBranch(ctx *gosec.Context, branch []ast.Expr) *ast.BinaryExpr {
 	for _, node := range branch {
-		be, ok := node.(*ast.BinaryExpr)
-		if !ok {
-			continue
-		}
-
-		for _, op := range gosec.GetBinaryExprOperands(be) {
-			if isSafeOperand(op, ctx) {
-				continue
-			}
+		if be, ok := node.(*ast.BinaryExpr); ok && injectsSQLValue(be, ctx) {
 			return be
 		}
 	}
@@ -252,13 +225,8 @@ func (s *sqlStrConcat) checkQuery(call *ast.CallExpr, ctx *gosec.Context) (*issu
 	if be, ok := query.(*ast.BinaryExpr); ok {
 		operands := gosec.GetBinaryExprOperands(be)
 		if start, ok := operands[0].(*ast.BasicLit); ok {
-			if str, e := gosec.GetString(start); e == nil && s.MatchPatterns(str) {
-				for _, op := range operands[1:] {
-					if isSafeOperand(op, ctx) {
-						continue
-					}
-					return ctx.NewIssue(be, s.ID(), s.What, s.Severity, s.Confidence), nil
-				}
+			if str, e := gosec.GetString(start); e == nil && s.MatchPatterns(str) && injectsSQLValue(be, ctx) {
+				return ctx.NewIssue(be, s.ID(), s.What, s.Severity, s.Confidence), nil
 			}
 		}
 		return nil, nil
@@ -356,7 +324,11 @@ func (s *sqlStrConcat) checkQuery(call *ast.CallExpr, ctx *gosec.Context) (*issu
 		return nil, nil
 	}
 
-	// Check for risky mutations (query += tainted or query = query + tainted)
+	// Appends are read in source order, each continuing the declared query and the appends before it.
+	sql := newSQLQueryWalker(ctx)
+	if len(declRHS) != 1 || sql.injects(declRHS[0]) {
+		sql = newSQLQueryWalker(ctx)
+	}
 	for _, f := range filesToSearch {
 		var found *ast.AssignStmt
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -369,27 +341,19 @@ func (s *sqlStrConcat) checkQuery(call *ast.CallExpr, ctx *gosec.Context) (*issu
 				return true
 			}
 
-			var appended ast.Expr
+			var appended []ast.Expr
 			switch assign.Tok {
 			case token.ADD_ASSIGN:
-				appended = assign.Rhs[0]
+				appended = assign.Rhs[0:1]
 			case token.ASSIGN:
-				be, ok := assign.Rhs[0].(*ast.BinaryExpr)
-				if !ok || be.Op != token.ADD {
-					return true
-				}
-				left, ok := be.X.(*ast.Ident)
-				if !ok || ctx.Info.ObjectOf(left) != v {
-					return true
-				}
-				appended = be.Y
-			default:
-				return true
+				appended = appendedTo(v, assign.Rhs[0], ctx)
 			}
 
-			if !isSafeOperand(appended, ctx) {
-				found = assign
-				return false
+			for _, part := range appended {
+				if sql.injects(part) {
+					found = assign
+					return false
+				}
 			}
 			return true
 		})
@@ -533,7 +497,8 @@ func (s *sqlStrFormat) checkFormatting(n ast.Node, ctx *gosec.Context) *issue.Is
 		if argIndex+1 < len(node.Args) {
 			allSafe := true
 			for _, arg := range node.Args[argIndex+1:] {
-				if s.noIssueQuoted.ContainsPkgCallExpr(arg, ctx, true) == nil && !gosec.TryResolve(arg, ctx) && !isSafeConversion(arg, ctx) {
+				if s.noIssueQuoted.ContainsPkgCallExpr(arg, ctx, true) == nil &&
+					(printsOwnText('v', arg, ctx) || !newSQLQueryWalker(ctx).isSafeText(arg, 0)) {
 					allSafe = false
 					break
 				}
@@ -543,9 +508,13 @@ func (s *sqlStrFormat) checkFormatting(n ast.Node, ctx *gosec.Context) *issue.Is
 			}
 		}
 
-		if s.MatchPatterns(formatter) {
-			return ctx.NewIssue(n, s.ID(), s.What, s.Severity, s.Confidence)
+		if !s.MatchPatterns(formatter) {
+			return nil
 		}
+		if w := newSQLQueryWalker(ctx); w.isSprintf(node) && !w.formatInjects(node) {
+			return nil
+		}
+		return ctx.NewIssue(n, s.ID(), s.What, s.Severity, s.Confidence)
 	}
 	return nil
 }

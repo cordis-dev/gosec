@@ -468,7 +468,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	q := fmt.Sprintf("SELECT * FROM %s WHERE id = %d", os.Args[1], 42) // tainted table + safe int
+	q := fmt.Sprintf("SELECT * FROM foo WHERE name = '%s' AND id = %d", os.Args[1], 42) // tainted value + safe int
 	rows, err := db.Query(q)
 	if err != nil {
 		panic(err)
@@ -619,4 +619,388 @@ func main() {
 	defer rows.Close()
 }
 `}, 1, gosec.NewConfig()},
+	{[]string{`
+// table name from a struct field in FROM, values bound - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+type repo struct{ table string }
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	r := repo{table: os.Args[1]}
+	q := fmt.Sprintf("SELECT id FROM %s WHERE name = ?", r.table)
+	rows, err := db.Query(q, os.Args[2])
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// placeholder list joined into IN (%s) - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	ids := os.Args[1:]
+	ph := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		ph[i] = "?"
+		args[i] = id
+	}
+	q := fmt.Sprintf("SELECT id FROM foo WHERE id IN (%s)", strings.Join(ph, ","))
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// numbered placeholders appended into VALUES (%s) - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	var ph []string
+	for i := range os.Args {
+		ph = append(ph, fmt.Sprintf("$%d", i+1))
+	}
+	q := fmt.Sprintf("INSERT INTO foo VALUES (%s)", strings.Join(ph, ", "))
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// whole SET and WHERE clauses - intentionally NOT flagged
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("UPDATE jobs SET %s WHERE %s", os.Args[1], os.Args[2])
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// double-quoted identifier after FROM - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", os.Args[1])
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// ORDER BY a column from input - not a value, intentionally NOT flagged
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("SELECT * FROM foo ORDER BY %s %s", os.Args[1], os.Args[2])
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// double-quoted value after = - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("UPDATE passwords SET password = \"%s\"", os.Args[1])
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// input values joined into IN (%s) - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("SELECT * FROM foo WHERE id IN (%s)", strings.Join(os.Args[1:], ","))
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// placeholder list later extended with input - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	ph := []string{"?"}
+	ph = append(ph, os.Args[1])
+	q := fmt.Sprintf("SELECT * FROM foo WHERE id IN (%s)", strings.Join(ph, ","))
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// LIMIT from input - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("SELECT * FROM foo LIMIT %s", os.Args[1])
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// value variable reassigned from input after a constant declaration - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	name := "admin"
+	name = os.Args[1]
+	q := fmt.Sprintf("SELECT * FROM foo WHERE name = '%s'", name)
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// plain numbers printed with %v and %s - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	n := len(os.Args)
+	q := fmt.Sprintf("SELECT * FROM foo WHERE id = %s LIMIT %v", n, n)
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
+	{[]string{`
+// number type whose String method returns input, printed with %v - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+type status int
+
+func (status) String() string { return os.Args[1] }
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	var s status = 1
+	q := fmt.Sprintf("SELECT * FROM foo WHERE name = %v", s)
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// constant whose type has its own Format method, printed with %s - should flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+type code int
+
+func (code) Format(f fmt.State, _ rune) { fmt.Fprint(f, os.Args[1]) }
+
+const c code = 1
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	q := fmt.Sprintf("SELECT * FROM foo WHERE id = %s", c)
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 1, gosec.NewConfig()},
+	{[]string{`
+// number type with a String method printed with %d, which does not call String - should NOT flag
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+)
+
+type status int
+
+func (status) String() string { return os.Args[1] }
+
+func main() {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		panic(err)
+	}
+	s := status(len(os.Args))
+	q := fmt.Sprintf("SELECT * FROM foo WHERE id = %d", s)
+	rows, err := db.Query(q)
+	if err != nil {
+		panic(err)
+	}
+	defer rows.Close()
+}
+`}, 0, gosec.NewConfig()},
 }
