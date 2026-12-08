@@ -122,18 +122,20 @@ var ruleToCWE = map[string]string{
 
 // Issue is returned by a gosec rule if it discovers an issue with the scanned code.
 type Issue struct {
-	Severity     Score             `json:"severity"`          // issue severity (how problematic it is)
-	Confidence   Score             `json:"confidence"`        // issue confidence (how sure we are we found it)
-	Cwe          *cwe.Weakness     `json:"cwe"`               // Cwe associated with RuleID
-	RuleID       string            `json:"rule_id"`           // Human readable explanation
-	What         string            `json:"details"`           // Human readable explanation
-	File         string            `json:"file"`              // File name we found it in
-	Code         string            `json:"code"`              // Impacted code line
-	Line         string            `json:"line"`              // Line number in file
-	Col          string            `json:"column"`            // Column number in line
-	NoSec        bool              `json:"nosec"`             // true if the issue is nosec
-	Suppressions []SuppressionInfo `json:"suppressions"`      // Suppression info of the issue
-	Autofix      string            `json:"autofix,omitempty"` // Proposed auto fix the issue
+	Severity     Score             `json:"severity"`             // issue severity (how problematic it is)
+	Confidence   Score             `json:"confidence"`           // issue confidence (how sure we are we found it)
+	Cwe          *cwe.Weakness     `json:"cwe"`                  // Cwe associated with RuleID
+	RuleID       string            `json:"rule_id"`              // Human readable explanation
+	What         string            `json:"details"`              // Human readable explanation
+	File         string            `json:"file"`                 // File name we found it in
+	Code         string            `json:"code"`                 // Impacted code line
+	Line         string            `json:"line"`                 // Line number in file
+	Col          string            `json:"column"`               // Column number in line
+	EndCol       string            `json:"end_column,omitempty"` // Column just past the issue on its last line
+	NoSec        bool              `json:"nosec"`                // true if the issue is nosec
+	Suppressions []SuppressionInfo `json:"suppressions"`         // Suppression info of the issue
+	Autofix      string            `json:"autofix,omitempty"`    // Proposed auto fix the issue
+	Pos          token.Pos         `json:"-" yaml:"-"`
 }
 
 // SuppressionInfo object is to record the kind and the justification that used
@@ -234,6 +236,7 @@ func New(fobj *token.File, node ast.Node, ruleID, desc string, severity, confide
 	}
 	var line string
 	var col string
+	var endCol string
 
 	if node == nil {
 		line = "0"
@@ -241,6 +244,7 @@ func New(fobj *token.File, node ast.Node, ruleID, desc string, severity, confide
 	} else {
 		line = GetLine(fobj, node)
 		col = strconv.Itoa(fobj.Position(node.Pos()).Column)
+		endCol = strconv.Itoa(fobj.Position(node.End()).Column)
 	}
 
 	var code string
@@ -263,6 +267,7 @@ func New(fobj *token.File, node ast.Node, ruleID, desc string, severity, confide
 		File:       name,
 		Line:       line,
 		Col:        col,
+		EndCol:     endCol,
 		RuleID:     ruleID,
 		What:       desc,
 		Confidence: confidence,

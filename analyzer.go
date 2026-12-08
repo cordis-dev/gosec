@@ -861,6 +861,7 @@ func (gosec *Analyzer) checkAnalyzersWithSSA(pkg *packages.Package, ssaResult *b
 				}
 			}
 
+			setIssueSpan(iss, pkg)
 			// issue filtering logic
 			issues = gosec.updateIssues(iss, issues, stats, allIgnores)
 		}

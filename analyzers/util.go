@@ -224,6 +224,7 @@ func newIssue(analyzerID string, desc string, fileSet *token.FileSet,
 		What:       desc,
 		Cwe:        issue.GetCweByRule(analyzerID),
 		Code:       issueCodeSnippet(fileSet, pos),
+		Pos:        pos,
 	}
 }
 

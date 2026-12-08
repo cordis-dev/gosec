@@ -46,6 +46,7 @@ var _ = Describe("Issue", func() {
 			Expect(issue.Code).Should(MatchRegexp(`"bar"`))
 			Expect(issue.Line).Should(Equal("2"))
 			Expect(issue.Col).Should(Equal("16"))
+			Expect(issue.EndCol).Should(Equal("21"))
 			Expect(issue.Cwe).Should(BeNil())
 		})
 
