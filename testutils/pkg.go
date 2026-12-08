@@ -7,11 +7,19 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 
 	"github.com/securego/gosec/v2"
+	"github.com/securego/gosec/v2/internal/directload"
 )
+
+// DirectLoadCache, when set by a test suite, lets Build type-check packages inside
+// a module in-process with the cache folder holding the dependencies' type data,
+// instead of running the go command for every package. The suite owns the folder.
+// Packages that do not load cleanly this way are loaded with the go command.
+var DirectLoadCache string
 
 type buildObj struct {
 	pkg    *build.Package
@@ -38,14 +46,28 @@ func WithBuildTags(tags []string) Option {
 	}
 }
 
-// NewTestPackage will create a new and empty package. Must call Close() to cleanup
+// NewTestPackage will create a new and empty package, in a scratch folder of the
+// repository module when there is one so that it is analyzed as part of that module. Must call Close() to cleanup
 // auxiliary files
 func NewTestPackage() *TestPackage {
+	workingDir, err := MkScratchDir("gosecs_test")
+	if err != nil {
+		return nil
+	}
+	return newTestPackage(workingDir)
+}
+
+// NewStandaloneTestPackage is like NewTestPackage but the package lives in a
+// temporary folder outside any module, for tests of how such sources are loaded.
+func NewStandaloneTestPackage() *TestPackage {
 	workingDir, err := os.MkdirTemp("", "gosecs_test")
 	if err != nil {
 		return nil
 	}
+	return newTestPackage(workingDir)
+}
 
+func newTestPackage(workingDir string) *TestPackage {
 	return &TestPackage{
 		Path:   workingDir,
 		Files:  make(map[string]string),
@@ -70,6 +92,12 @@ func (p *TestPackage) write() error {
 	}
 	p.onDisk = true
 	return nil
+}
+
+// Write persists the files to disk without loading the package, for callers that
+// hand the folder to the analyzer.
+func (p *TestPackage) Write() error {
+	return p.write()
 }
 
 // Build ensures all files are persisted to disk and built
@@ -102,6 +130,13 @@ func (p *TestPackage) Build(opts ...Option) error {
 		packageFiles = append(packageFiles, path.Join(p.Path, filename))
 	}
 
+	if DirectLoadCache != "" && len(opts) == 0 {
+		if pkgs, ok := p.loadDirect(); ok {
+			p.build = &buildObj{pkg: basePackage, config: conf, pkgs: pkgs}
+			return nil
+		}
+	}
+
 	// step 2/2: normalise to cli build flags for package loading
 	conf.BuildFlags = gosec.CLIBuildTags(conf.BuildFlags)
 	pkgs, err := packages.Load(conf, packageFiles...)
@@ -114,6 +149,42 @@ func (p *TestPackage) Build(opts ...Option) error {
 		pkgs:   pkgs,
 	}
 	return nil
+}
+
+// loadDirect type-checks the package without the go command. It reports false when
+// the package is outside a module or does not load cleanly, so the caller can load
+// it the usual way and surface the same errors.
+func (p *TestPackage) loadDirect() ([]*packages.Package, bool) {
+	modRoot := gosec.FindModuleRoot(p.Path)
+	wd, err := os.Getwd()
+	if modRoot == "" || err != nil {
+		return nil, false
+	}
+	var (
+		mu   sync.Mutex
+		pkgs []*packages.Package
+	)
+	cfg := directload.Config{
+		ModRoot:     modRoot,
+		Root:        wd,
+		Concurrency: 1,
+		CacheDir:    DirectLoadCache,
+		Salt:        "testutils",
+	}
+	err = directload.Load(cfg, []string{p.Path}, func(pkg *packages.Package, _ string) {
+		mu.Lock()
+		defer mu.Unlock()
+		pkgs = append(pkgs, pkg)
+	})
+	if err != nil || len(pkgs) == 0 {
+		return nil, false
+	}
+	for _, pkg := range pkgs {
+		if len(pkg.Errors) > 0 || pkg.IllTyped {
+			return nil, false
+		}
+	}
+	return pkgs, true
 }
 
 // CreateContext builds a context out of supplied package context
@@ -148,11 +219,9 @@ func (p *TestPackage) CreateContext(filename string, opts ...Option) *gosec.Cont
 
 // Close will delete the package and all files in that directory
 func (p *TestPackage) Close() {
-	if p.onDisk {
-		err := os.RemoveAll(p.Path)
-		if err != nil {
-			log.Fatal(err)
-		}
+	// The folder exists from NewTestPackage on, even when no file was written.
+	if err := os.RemoveAll(p.Path); err != nil {
+		log.Fatal(err)
 	}
 }
 

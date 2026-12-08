@@ -27,25 +27,18 @@ var _ = Describe("gosec rules", func() {
 		config = gosec.NewConfig()
 		analyzer = gosec.NewAnalyzer(config, tests, false, false, 1, logger)
 		runner = func(rule string, samples []testutils.CodeSample) {
-			for n, sample := range samples {
-				analyzer.Reset()
-				analyzer.SetConfig(sample.Config)
+			results := testutils.AnalyzeSamples(samples, func(analyzer *gosec.Analyzer) {
 				analyzer.LoadRules(rules.Generate(false, rules.NewRuleFilter(false, rule)).RulesInfo())
-				pkg := testutils.NewTestPackage()
-				defer pkg.Close()
-				for i, code := range sample.Code {
-					pkg.AddFile(fmt.Sprintf("sample_%d_%d.go", n, i), code)
-				}
-				err := pkg.Build()
-				Expect(err).ShouldNot(HaveOccurred())
-				Expect(pkg.PrintErrors()).Should(BeZero())
-				err = analyzer.Process(buildTags, pkg.Path)
-				Expect(err).ShouldNot(HaveOccurred())
-				issues, _, _ := analyzer.Report()
-				if len(issues) != sample.Errors {
+			})
+			for n, sample := range samples {
+				r := results[n]
+				Expect(r.Err).ShouldNot(HaveOccurred())
+				// the sample must compile
+				Expect(r.Errors).Should(BeEmpty())
+				if len(r.Issues) != sample.Errors {
 					fmt.Println(sample.Code)
 				}
-				Expect(issues).Should(HaveLen(sample.Errors))
+				Expect(r.Issues).Should(HaveLen(sample.Errors))
 			}
 		}
 	})

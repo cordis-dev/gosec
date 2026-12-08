@@ -122,7 +122,7 @@ func main() {}
 
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		utils.run(tempFile.Name())
@@ -163,7 +163,7 @@ var _ = Describe("shouldSkip", func() {
 
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		result := shouldSkip(tempFile.Name())
@@ -178,7 +178,7 @@ var _ = Describe("shouldSkip", func() {
 	It("should return true for non-existent file", func() {
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		result := shouldSkip("/nonexistent/file.go")
@@ -201,7 +201,7 @@ var _ = Describe("shouldSkip", func() {
 
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		result := shouldSkip(tempDir)
@@ -246,7 +246,7 @@ func main() {
 	It("should dump AST for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpAst(tempFile.Name())
@@ -266,8 +266,8 @@ func main() {
 		// Capture stderr and stdout
 		oldErr := os.Stderr
 		oldOut := os.Stdout
-		rErr, wErr, _ := os.Pipe()
-		rOut, wOut, _ := os.Pipe()
+		rErr, wErr, _ := drainPipe()
+		rOut, wOut, _ := drainPipe()
 		os.Stderr = wErr
 		os.Stdout = wOut
 
@@ -295,7 +295,7 @@ func main() {
 
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		dumpAst(invalidFile.Name())
@@ -362,7 +362,7 @@ func main() {
 	It("should return nil for non-existent file", func() {
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		ctx := createContext("/nonexistent/file.go")
@@ -384,7 +384,7 @@ func main() {
 
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		ctx := createContext(invalidFile.Name())
@@ -423,7 +423,7 @@ var _ = Describe("printObject", func() {
 	It("should handle nil object", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		printObject(nil)
@@ -454,7 +454,7 @@ func main() {}
 				if obj != nil {
 					// Capture stdout
 					old := os.Stdout
-					r, w, _ := os.Pipe()
+					r, w, _ := drainPipe()
 					os.Stdout = w
 
 					printObject(obj)
@@ -479,7 +479,7 @@ var _ = Describe("checkContext", func() {
 	It("should return false for nil context", func() {
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		result := checkContext(nil, "test.go")
@@ -539,7 +539,7 @@ func main() {
 	It("should dump call objects for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpCallObj(tempFile.Name())
@@ -558,7 +558,7 @@ func main() {
 	It("should skip invalid files", func() {
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		dumpCallObj("/nonexistent/file.go")
@@ -603,7 +603,7 @@ func main() {
 	It("should dump uses for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpUses(tempFile.Name())
@@ -622,7 +622,7 @@ func main() {
 	It("should skip invalid files", func() {
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		dumpUses("/nonexistent/file.go")
@@ -662,7 +662,7 @@ func main() {
 	It("should dump types for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpTypes(tempFile.Name())
@@ -713,7 +713,7 @@ func main() {
 	It("should dump definitions for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpDefs(tempFile.Name())
@@ -762,7 +762,7 @@ func main() {
 	It("should dump comments for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpComments(tempFile.Name())
@@ -828,7 +828,7 @@ func main() {
 	It("should dump imports for valid file", func() {
 		// Capture stdout
 		old := os.Stdout
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stdout = w
 
 		dumpImports(tempFile.Name())
@@ -943,7 +943,7 @@ var _ = Describe("Edge cases", func() {
 
 		// Capture stderr
 		old := os.Stderr
-		r, w, _ := os.Pipe()
+		r, w, _ := drainPipe()
 		os.Stderr = w
 
 		dumpAst(emptyFile.Name())
@@ -984,3 +984,32 @@ var _ = Describe("Edge cases", func() {
 		}
 	})
 })
+
+// drainedReader is the read end of a pipe that is drained in the background,
+// so a writer producing more than the OS pipe buffer never blocks. Reads wait
+// until the write end is closed and everything has been collected.
+type drainedReader struct {
+	done chan struct{}
+	buf  bytes.Buffer
+}
+
+func (d *drainedReader) Read(p []byte) (int, error) {
+	<-d.done
+	return d.buf.Read(p)
+}
+
+// drainPipe is os.Pipe for capturing output: the read end is consumed
+// concurrently, which avoids deadlocking on output larger than the pipe buffer.
+func drainPipe() (*drainedReader, *os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	d := &drainedReader{done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		defer r.Close()
+		_, _ = io.Copy(&d.buf, r)
+	}()
+	return d, w, nil
+}

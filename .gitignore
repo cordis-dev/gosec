@@ -42,3 +42,4 @@ coverage.out
 # SBOMs generated during CI
 /bom.json
 1
+/testutils/testdata/

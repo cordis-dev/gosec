@@ -2,7 +2,6 @@ package analyzers_test
 
 import (
 	"fmt"
-	"log"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -13,39 +12,22 @@ import (
 )
 
 var _ = Describe("gosec analyzers", func() {
-	var (
-		logger    *log.Logger
-		config    gosec.Config
-		analyzer  *gosec.Analyzer
-		runner    func(string, []testutils.CodeSample)
-		buildTags []string
-		tests     bool
-	)
+	var runner func(string, []testutils.CodeSample)
 
 	BeforeEach(func() {
-		logger, _ = testutils.NewLogger()
-		config = gosec.NewConfig()
-		analyzer = gosec.NewAnalyzer(config, tests, false, false, 1, logger)
 		runner = func(analyzerId string, samples []testutils.CodeSample) {
-			for n, sample := range samples {
-				analyzer.Reset()
-				analyzer.SetConfig(sample.Config)
+			results := testutils.AnalyzeSamples(samples, func(analyzer *gosec.Analyzer) {
 				analyzer.LoadAnalyzers(analyzers.Generate(false, analyzers.NewAnalyzerFilter(false, analyzerId)).AnalyzersInfo())
-				pkg := testutils.NewTestPackage()
-				defer pkg.Close()
-				for i, code := range sample.Code {
-					pkg.AddFile(fmt.Sprintf("sample_%d_%d.go", n, i), code)
-				}
-				err := pkg.Build()
-				Expect(err).ShouldNot(HaveOccurred())
-				Expect(pkg.PrintErrors()).Should(BeZero())
-				err = analyzer.Process(buildTags, pkg.Path)
-				Expect(err).ShouldNot(HaveOccurred())
-				issues, _, _ := analyzer.Report()
-				if len(issues) != sample.Errors {
+			})
+			for n, sample := range samples {
+				r := results[n]
+				Expect(r.Err).ShouldNot(HaveOccurred())
+				// the sample must compile
+				Expect(r.Errors).Should(BeEmpty())
+				if len(r.Issues) != sample.Errors {
 					fmt.Println(sample.Code)
 				}
-				Expect(issues).Should(HaveLen(sample.Errors))
+				Expect(r.Issues).Should(HaveLen(sample.Errors))
 			}
 		}
 	})
