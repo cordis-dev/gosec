@@ -1,6 +1,9 @@
 package sonar_test
 
 import (
+	"os"
+	"path/filepath"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -336,6 +339,19 @@ var _ = Describe("Sonar Formatter", func() {
 			sibling := "/home/src/project2/test.go"
 			Expect(filePath(sibling, []string{"/home/src/project", "/home/src/project2"})).To(Equal("test.go"))
 			Expect(filePath(sibling, []string{"/home/src/project2", "/home/src/project"})).To(Equal("test.go"))
+		})
+
+		It("it should use forward slashes for paths built with the OS separator", func() {
+			root := filepath.Join(os.TempDir(), "project")
+			file := filepath.Join(root, "pkg", "sub", "test.go")
+			report, err := sonar.GenerateReport([]string{root}, &gosec.ReportInfo{
+				Errors: map[string][]gosec.Error{},
+				Issues: []*issue.Issue{{Severity: 2, RuleID: "test", What: "test", File: file, Line: "1-2"}},
+				Stats:  &gosec.Metrics{},
+			})
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(report.Issues).To(HaveLen(1))
+			Expect(report.Issues[0].PrimaryLocation.FilePath).To(Equal("pkg/sub/test.go"))
 		})
 	})
 })

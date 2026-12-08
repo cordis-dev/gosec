@@ -388,6 +388,32 @@ code comment.
 gosec -exclude-generated ./...
 ```
 
+### Scanning only listed files
+
+`-paths-file` takes a file of NUL-separated paths relative to the working directory and scans only those Go files.
+The packages that hold them are still loaded whole for type information, but issues are reported only in the listed files.
+Paths outside the working directory, links, missing files, excluded folders and `testdata` folders are skipped, and a list with no Go files gives an empty report.
+
+```bash
+git diff --name-only --relative -z origin/main > changed.bin
+gosec -paths-file changed.bin
+```
+
+### Loading without the go command
+
+`-direct-load` reads `go.mod`, finds every imported package in GOROOT, the module cache, `replace` folders or `vendor`, and type-checks the code itself instead of running `go list`.
+With `-cache-dir`, gosec keeps the type data of every package between runs (keyed by module version, or by file contents for the project's own packages) and the issues found in each package.
+A package whose code, dependencies, gosec build and settings are unchanged is not analyzed again, even when the project is checked out in another folder.
+One cache folder can be shared by all projects and by runs at the same time.
+At most once an hour, a run deletes cache files unused for `-cache-max-age` (default 7 days), then the least recently used ones until the folder is under 80% of `-cache-max-size` (default 1024 MB).
+Workspaces (`go.work`), modules before Go 1.17, modules that need a newer Go than the installed one, `-tags` or `-modfile` in `GOFLAGS`, and `-tests` scans still use `go list`.
+Modules that are not in the module cache are reported as import errors; nothing is downloaded.
+Rules that depend on the Go version use the `go` line of the `go.mod` holding the working folder, or the running Go version without one (unless `GOSECGOVERSION` is set), so finding the version does not run the go command.
+
+```bash
+gosec -direct-load -cache-dir ~/.cache/gosec -paths-file changed.bin
+```
+
 ### Auto fixing vulnerabilities
 
 gosec can suggest fixes based on AI recommendation. It will

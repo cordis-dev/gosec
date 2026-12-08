@@ -26,13 +26,20 @@ var _ = Describe("usage", func() {
 		r, w, _ := os.Pipe()
 		os.Stderr = w
 
+		// Drain the pipe while usage writes: the help text is larger than a Windows pipe buffer.
+		var buf bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(&buf, r)
+		}()
+
 		usage()
 
 		w.Close()
 		os.Stderr = old
-
-		var buf bytes.Buffer
-		_, _ = io.Copy(&buf, r)
+		<-done
+		r.Close()
 		output := buf.String()
 
 		Expect(output).To(ContainSubstring("OPTIONS:"))

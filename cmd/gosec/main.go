@@ -19,15 +19,21 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/securego/gosec/v2"
 	"github.com/securego/gosec/v2/analyzers"
 	"github.com/securego/gosec/v2/autofix"
 	"github.com/securego/gosec/v2/cmd/vflag"
+	"github.com/securego/gosec/v2/internal/directload"
 	"github.com/securego/gosec/v2/issue"
 	"github.com/securego/gosec/v2/report"
 	"github.com/securego/gosec/v2/rules"
@@ -167,6 +173,16 @@ Use "*" to exclude all rules for a path: "scripts/.*:*"`)
 	// append ./... to the target dir.
 	flagRecursive = flag.Bool("r", false, "Appends \"./...\" to the target dir.")
 
+	flagDirectLoad = flag.Bool("direct-load", false, "Type-check module packages without running the go command (falls back to it for go.work workspaces, modules before go 1.17 and -tests scans)")
+
+	flagCacheDir = flag.String("cache-dir", "", "Folder that keeps dependency type data between -direct-load runs")
+
+	flagCacheMaxSize = flag.Int64("cache-max-size", 1024, "Megabytes the -cache-dir folder may use before its least recently used files are deleted")
+
+	flagCacheMaxAge = flag.Duration("cache-max-age", 7*24*time.Hour, "Deletes files in the -cache-dir folder that no run has used for this long")
+
+	flagPathsFile = flag.String("paths-file", "", "Scan only the Go files listed in this file as NUL-separated paths relative to the working directory\n(for example from \"git diff --name-only --relative -z\"), reporting issues in those files only")
+
 	// overrides the output format when stdout the results while saving them in the output file
 	flagVerbose = flag.String("verbose", "", "Overrides the output format when stdout the results while saving them in the output file.\nValid options are: json, yaml, csv, junit-xml, html, sonarqube, golint, sarif or text")
 
@@ -255,6 +271,9 @@ func loadConfig(configFile string) (gosec.Config, error) {
 	}
 	if *flagEnableAudit {
 		config.SetGlobal(gosec.Audit, "true")
+	}
+	if _, err := config.GetGlobal(gosec.Nolint); err != nil {
+		config.SetGlobal(gosec.Nolint, "true")
 	}
 	// set global option IncludeRules, when flag set or global option IncludeRules  is nil
 	if v, _ := config.GetGlobal(gosec.IncludeRules); *flagRulesInclude != "" || v == "" {
@@ -404,6 +423,55 @@ func buildPathExclusionFilter(config gosec.Config, cliFlag string) (*gosec.PathE
 	return gosec.NewPathExclusionFilter(allRules)
 }
 
+func listedPackages(pathsFile string, excludedDirs []*regexp.Regexp) ([]string, map[string]struct{}, error) {
+	root, err := os.Getwd()
+	if err != nil {
+		return nil, nil, err
+	}
+	files, err := gosec.ListedGoFiles(pathsFile, root, excludedDirs, *flagScanTests, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	listedFiles := make(map[string]struct{}, len(files))
+	dirs := make(map[string]struct{})
+	var packages []string
+	for _, file := range files {
+		listedFiles[file] = struct{}{}
+		dir := filepath.Dir(file)
+		if _, ok := dirs[dir]; !ok {
+			dirs[dir] = struct{}{}
+			packages = append(packages, dir)
+		}
+	}
+	return packages, listedFiles, nil
+}
+
+func issuesInFiles(issues []*issue.Issue, files map[string]struct{}) []*issue.Issue {
+	return slices.DeleteFunc(issues, func(i *issue.Issue) bool {
+		_, listed := files[filepath.Clean(i.File)]
+		return !listed
+	})
+}
+
+// dropUnlistedDirectiveErrors removes the invalid nosec directive errors of files that are not listed, like their
+// issues. Load and type errors stay: they make the whole package ill-typed, listed files included.
+func dropUnlistedDirectiveErrors(errs map[string][]gosec.Error, files map[string]struct{}) {
+	for file, fileErrs := range errs {
+		if _, listed := files[filepath.Clean(file)]; listed {
+			continue
+		}
+		fileErrs = slices.DeleteFunc(fileErrs, func(e gosec.Error) bool {
+			return strings.HasPrefix(e.Err, "invalid nosec directive: ")
+		})
+		if len(fileErrs) == 0 {
+			delete(errs, file)
+		} else {
+			errs[file] = fileErrs
+		}
+	}
+}
+
 func main() {
 	os.Exit(run())
 }
@@ -436,9 +504,13 @@ func run() int {
 	}
 
 	// Ensure at least one file was specified or that the recursive -r flag was set.
-	if flag.NArg() == 0 && !*flagRecursive {
-		fmt.Fprintf(os.Stderr, "\nError: FILE [FILE...] or './...' or -r expected\n") // #nosec
+	if flag.NArg() == 0 && !*flagRecursive && *flagPathsFile == "" {
+		fmt.Fprintf(os.Stderr, "\nError: FILE [FILE...] or './...' or -r or -paths-file expected\n") // #nosec
 		flag.Usage()
+		return exitFailure
+	}
+	if *flagPathsFile != "" && (flag.NArg() > 0 || *flagRecursive) {
+		fmt.Fprintf(os.Stderr, "\nError: -paths-file cannot be combined with packages to analyze or -r\n") // #nosec
 		return exitFailure
 	}
 
@@ -521,6 +593,16 @@ func run() int {
 	analyzer := gosec.NewAnalyzer(config, *flagScanTests, *flagExcludeGenerated, *flagTrackSuppressions, *flagConcurrency, logger)
 	analyzer.LoadRules(ruleList.RulesInfo())
 	analyzer.LoadAnalyzers(analyzerList.AnalyzersInfo())
+	if *flagCacheDir != "" {
+		if *flagCacheMaxSize <= 0 || *flagCacheMaxSize > math.MaxInt64>>20 {
+			fmt.Fprintf(os.Stderr, "\nError: -cache-max-size must be a positive number of megabytes, got %d\n", *flagCacheMaxSize) // #nosec
+			return exitFailure
+		}
+		if !*flagDirectLoad {
+			logger.Printf("Ignoring -cache-dir: it is only used with -direct-load")
+		}
+	}
+	analyzer.SetDirectLoad(*flagDirectLoad, *flagCacheDir)
 
 	excludedDirs := gosec.ExcludedDirsRegExp(flagDirsExclude)
 	var packages []string
@@ -540,18 +622,27 @@ func run() int {
 		}
 	}
 
-	for _, path := range paths {
-		pcks, err := gosec.PackagePaths(path, excludedDirs)
+	var listedFiles map[string]struct{}
+	if *flagPathsFile != "" {
+		packages, listedFiles, err = listedPackages(*flagPathsFile, excludedDirs)
 		if err != nil {
-			logger.Printf("Failed to get package paths: %v", err)
+			logger.Printf("Failed to read the paths file: %v", err)
 			return exitFailure
 		}
-		packages = append(packages, pcks...)
-	}
+	} else {
+		for _, path := range paths {
+			pcks, err := gosec.PackagePaths(path, excludedDirs)
+			if err != nil {
+				logger.Printf("Failed to get package paths: %v", err)
+				return exitFailure
+			}
+			packages = append(packages, pcks...)
+		}
 
-	if len(packages) == 0 {
-		logger.Print("No packages found")
-		return exitFailure
+		if len(packages) == 0 {
+			logger.Print("No packages found")
+			return exitFailure
+		}
 	}
 
 	// a path that does not exist is skipped by the analyzer, which would make a mistyped or moved
@@ -573,9 +664,16 @@ func run() int {
 		logger.Printf("Analyzer error: %v", err)
 		return exitFailure
 	}
+	if *flagDirectLoad && *flagCacheDir != "" {
+		defer directload.TrimCache(*flagCacheDir, *flagCacheMaxSize<<20, *flagCacheMaxAge)
+	}
 
 	// Collect the results
 	issues, metrics, errors := analyzer.Report()
+	if listedFiles != nil {
+		issues = issuesInFiles(issues, listedFiles)
+		dropUnlistedDirectiveErrors(errors, listedFiles)
+	}
 
 	// Apply path-based exclusions first
 	var pathExcludedCount int

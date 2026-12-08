@@ -2,6 +2,8 @@ package sarif_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -385,6 +387,16 @@ var _ = Describe("Sarif Formatter", func() {
 			sibling := "/home/src/project2/test.go"
 			Expect(artifactURI(sibling, []string{"/home/src/project", "/home/src/project2"})).To(Equal("test.go"))
 			Expect(artifactURI(sibling, []string{"/home/src/project2", "/home/src/project"})).To(Equal("test.go"))
+		})
+
+		It("sarif formatted report should use forward slashes for paths built with the OS separator", func() {
+			root := filepath.Join(os.TempDir(), "project")
+			file := filepath.Join(root, "pkg", "sub", "test.go")
+			sarifReport, err := sarif.GenerateReport([]string{root}, gosec.NewReportInfo([]*issue.Issue{
+				{Severity: 2, RuleID: "G101", What: "test", File: file, Code: "1: testcode", Line: "1", Col: "1"},
+			}, &gosec.Metrics{}, map[string][]gosec.Error{}).WithVersion("v2.7.0"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(sarifReport.Runs[0].Results[0].Locations[0].PhysicalLocation.ArtifactLocation.URI).To(Equal("pkg/sub/test.go"))
 		})
 	})
 })

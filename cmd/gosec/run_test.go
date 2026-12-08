@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,6 +102,98 @@ func main() {
 	}
 }
 
+func TestRun_PathsFileReportsOnlyListedFiles(t *testing.T) {
+	t.Parallel()
+	assertPathsFileReportsOnlyListedFiles(t)
+}
+
+func TestRun_PathsFileWithDirectLoadReportsOnlyListedFiles(t *testing.T) {
+	t.Parallel()
+	cacheDir := "GOSEC_RUN_CACHE_DIR=" + t.TempDir()
+	assertPathsFileReportsOnlyListedFiles(t, cacheDir)
+	assertPathsFileReportsOnlyListedFiles(t, cacheDir)
+}
+
+func assertPathsFileReportsOnlyListedFiles(t *testing.T, env ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	listener := `package main
+
+import "net"
+
+func %s() {
+	l, _ := net.Listen("tcp", "0.0.0.0:8080")
+	_ = l
+}
+`
+	writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.22\n")
+	writeFile(t, filepath.Join(dir, "main.go"), fmt.Sprintf(listener, "main"))
+	writeFile(t, filepath.Join(dir, "other.go"), fmt.Sprintf(listener, "other"))
+	pathsFile := filepath.Join(t.TempDir(), "paths.bin")
+	writeFile(t, pathsFile, "main.go\x00missing.go\x00")
+	out := filepath.Join(t.TempDir(), "report.json")
+
+	code := runInSubprocess(t, "paths-file-json", append(env, "GOSEC_RUN_DIR="+dir, "GOSEC_RUN_OUT="+out, "GOSEC_RUN_PATHS_FILE="+pathsFile)...)
+	if code != exitFailure {
+		t.Fatalf("unexpected exit code: got %d want %d", code, exitFailure)
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("failed to read report: %v", err)
+	}
+	var report struct {
+		Issues []struct {
+			File string `json:"file"`
+		}
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("failed to parse report: %v", err)
+	}
+	if len(report.Issues) != 1 || filepath.Base(report.Issues[0].File) != "main.go" {
+		t.Fatalf("expected one issue in main.go, got %s", raw)
+	}
+}
+
+func TestRun_PathsFileDropsDirectiveErrorsOfUnlistedFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.22\n")
+	writeFile(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() {}\n")
+	writeFile(t, filepath.Join(dir, "old.go"), "package main\n\nimport \"os/exec\"\n\nfunc old() { _ = exec.Command(\"sh\") } // #nosec\n")
+	pathsFile := filepath.Join(t.TempDir(), "paths.bin")
+	writeFile(t, pathsFile, "main.go\x00")
+	out := filepath.Join(t.TempDir(), "report.json")
+
+	code := runInSubprocess(t, "paths-file-json", "GOSEC_RUN_DIR="+dir, "GOSEC_RUN_OUT="+out, "GOSEC_RUN_PATHS_FILE="+pathsFile, "GOSEC_RUN_REQUIRE_RULES=1")
+	if code != exitSuccess {
+		raw, _ := os.ReadFile(out)
+		t.Fatalf("unexpected exit code: got %d want %d, report: %s", code, exitSuccess, raw)
+	}
+}
+
+func TestRun_PathsFileWithoutGoFilesReturnsSuccess(t *testing.T) {
+	t.Parallel()
+
+	pathsFile := filepath.Join(t.TempDir(), "paths.bin")
+	writeFile(t, pathsFile, "README.md\x00")
+
+	code := runInSubprocess(t, "paths-file-json", "GOSEC_RUN_DIR="+t.TempDir(), "GOSEC_RUN_OUT="+filepath.Join(t.TempDir(), "report.json"), "GOSEC_RUN_PATHS_FILE="+pathsFile)
+	if code != exitSuccess {
+		t.Fatalf("unexpected exit code: got %d want %d", code, exitSuccess)
+	}
+}
+
+func TestRun_PathsFileWithPackagesReturnsFailure(t *testing.T) {
+	t.Parallel()
+
+	code := runInSubprocess(t, "paths-file-with-package")
+	if code != exitFailure {
+		t.Fatalf("unexpected exit code: got %d want %d", code, exitFailure)
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -166,6 +259,9 @@ func TestRunHelperProcess(t *testing.T) {
 	*flagStdOut = false
 	*flagColor = false
 	*flagRecursive = false
+	*flagPathsFile = ""
+	*flagDirectLoad = false
+	*flagCacheDir = ""
 	*flagVerbose = ""
 	*flagTrackSuppressions = false
 	*flagTerse = false
@@ -189,6 +285,21 @@ func TestRunHelperProcess(t *testing.T) {
 		*flagRecursive = true
 		*flagFormat = "sarif"
 		*flagOutput = os.Getenv("GOSEC_RUN_OUT")
+	case "paths-file-json":
+		if err := os.Chdir(os.Getenv("GOSEC_RUN_DIR")); err != nil {
+			os.Exit(2)
+		}
+		*flagPathsFile = os.Getenv("GOSEC_RUN_PATHS_FILE")
+		*flagCacheDir = os.Getenv("GOSEC_RUN_CACHE_DIR")
+		*flagDirectLoad = *flagCacheDir != ""
+		// -quiet exits successfully on an empty issue list before it looks at errors.
+		*flagNoSecRequireRules = os.Getenv("GOSEC_RUN_REQUIRE_RULES") != ""
+		*flagQuiet = !*flagNoSecRequireRules
+		*flagFormat = "json"
+		*flagOutput = os.Getenv("GOSEC_RUN_OUT")
+	case "paths-file-with-package":
+		*flagPathsFile = "paths.bin"
+		os.Args = []string{"gosec", "./..."}
 	}
 
 	os.Exit(run())

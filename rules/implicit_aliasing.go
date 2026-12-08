@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
 
 	"github.com/securego/gosec/v2"
 	"github.com/securego/gosec/v2/issue"
@@ -42,11 +43,20 @@ func doGetIdentExpr(expr ast.Expr, hasSelector bool) (*ast.Ident, bool) {
 	}
 }
 
-func (r *implicitAliasing) Match(n ast.Node, c *gosec.Context) (*issue.Issue, error) {
-	// This rule does not apply for Go 1.22+, where range loop variables have per-iteration scope.
-	// See https://go.dev/doc/go1.22#language.
+// loopVarsPerIteration reports whether the file is compiled as Go 1.22+, where range loop variables have per-iteration scope
+// (https://go.dev/doc/go1.22#language). The file's own version follows its module and build tags, so a nested older module is still checked.
+func loopVarsPerIteration(c *gosec.Context) bool {
+	if c.Info != nil {
+		if v := c.Info.FileVersions[c.Root]; v != "" {
+			return version.Compare(v, "go1.22") >= 0
+		}
+	}
 	major, minor, _ := gosec.GoVersion()
-	if major == 1 && minor >= 22 || major > 1 {
+	return major == 1 && minor >= 22 || major > 1
+}
+
+func (r *implicitAliasing) Match(n ast.Node, c *gosec.Context) (*issue.Issue, error) {
+	if loopVarsPerIteration(c) {
 		return nil, nil
 	}
 

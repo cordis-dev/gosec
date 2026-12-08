@@ -6,6 +6,7 @@ import (
 
 	"github.com/securego/gosec/v2"
 	"github.com/securego/gosec/v2/issue"
+	"github.com/securego/gosec/v2/report/internal/relpath"
 	"github.com/securego/gosec/v2/rules"
 )
 
@@ -65,18 +66,7 @@ func GenerateReport(rootPaths []string, data *gosec.ReportInfo) (*Report, error)
 }
 
 func parseFilePath(issue *issue.Issue, rootPaths []string) string {
-	var sonarFilePath string
-	// Select the most specific root path which actually contains the file, so that the
-	// emitted path does not depend on the order the root paths were given on the command line.
-	longest := -1
-	for _, rootPath := range rootPaths {
-		root := strings.TrimSuffix(rootPath, "/")
-		if len(root) > longest && strings.HasPrefix(issue.File, root+"/") {
-			longest = len(root)
-			sonarFilePath = issue.File[len(root)+1:]
-		}
-	}
-	return sonarFilePath
+	return relpath.Under(rootPaths, issue.File)
 }
 
 func parseTextRange(issue *issue.Issue) (*TextRange, error) {

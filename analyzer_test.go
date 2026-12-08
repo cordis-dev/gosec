@@ -2748,6 +2748,29 @@ func main() {
 			Expect(errCount(errs)).To(Equal(0))
 		})
 
+		It("suppresses every rule for //nolint:gosec when nolint is enabled and neither option is", func() {
+			issues, errs := runAnalyzer("//nolint:gosec // reviewed", map[gosec.GlobalOption]string{
+				gosec.Nolint: "true",
+			})
+			Expect(issues).Should(BeEmpty())
+			Expect(errCount(errs)).To(Equal(0))
+		})
+
+		It("leaves //nolint:gosec to golangci-lint when nolint is not enabled", func() {
+			issues, errs := runAnalyzer("//nolint:gosec // reviewed", nil)
+			Expect(issues).ShouldNot(BeEmpty())
+			Expect(errCount(errs)).To(Equal(0))
+		})
+
+		It("leaves //nolint to golangci-lint without an error when require-rules is enabled", func() {
+			issues, errs := runAnalyzer("//nolint", map[gosec.GlobalOption]string{
+				gosec.Nolint:            "true",
+				gosec.NoSecRequireRules: "true",
+			})
+			Expect(issues).ShouldNot(BeEmpty())
+			Expect(errCount(errs)).To(Equal(0))
+		})
+
 		It("enforces the same rules for the //gosec:disable form", func() {
 			issues, errs := runAnalyzer("//gosec:disable", map[gosec.GlobalOption]string{
 				gosec.NoSecRequireRules: "true",

@@ -31,6 +31,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/mod/modfile"
+
+	"github.com/securego/gosec/v2/internal/directload"
 )
 
 var (
@@ -498,18 +502,7 @@ func FindVarIdentities(n *ast.BinaryExpr, c *Context) ([]*ast.Ident, bool) {
 // uses the current working directory for module resolution, which fails
 // when the CWD belongs to a different module than the package being loaded.
 func FindModuleRoot(dir string) string {
-	dir = filepath.Clean(dir)
-	for {
-		if fi, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && !fi.IsDir() {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			// Reached filesystem root
-			return ""
-		}
-		dir = parent
-	}
+	return directload.FindUp(filepath.Clean(dir), "go.mod")
 }
 
 // PackagePaths returns a slice with all packages path at given root directory
@@ -580,21 +573,45 @@ var (
 
 // GoVersion returns parsed version of Go mod version and fallback to runtime version if not found.
 func GoVersion() (int, int, int) {
-	goVersionOnce.Do(func() {
-		if env, ok := os.LookupEnv(envGoModVersion); ok {
-			goVersionCache.major, goVersionCache.minor, goVersionCache.build = parseGoVersion(strings.TrimPrefix(env, "go"))
-			return
-		}
-
-		goVersion, err := goModVersion()
-		if err != nil {
-			goVersionCache.major, goVersionCache.minor, goVersionCache.build = parseGoVersion(strings.TrimPrefix(runtime.Version(), "go"))
-			return
-		}
-
-		goVersionCache.major, goVersionCache.minor, goVersionCache.build = parseGoVersion(goVersion)
+	setGoVersion(func() string {
+		version, _ := goModVersion()
+		return version
 	})
 	return goVersionCache.major, goVersionCache.minor, goVersionCache.build
+}
+
+// useModuleGoVersion makes GoVersion read the go directive of modRoot's go.mod, so it never runs the go command.
+func useModuleGoVersion(modRoot string) {
+	setGoVersion(func() string { return goModFileVersion(modRoot) })
+}
+
+// setGoVersion fills the GoVersion cache once: GOSECGOVERSION wins, then the module's version from source, then the runtime's.
+func setGoVersion(source func() string) {
+	goVersionOnce.Do(func() {
+		version, ok := os.LookupEnv(envGoModVersion)
+		if !ok {
+			version = source()
+		}
+		if version == "" {
+			version = runtime.Version()
+		}
+		goVersionCache.major, goVersionCache.minor, goVersionCache.build = parseGoVersion(strings.TrimPrefix(version, "go"))
+	})
+}
+
+func goModFileVersion(modRoot string) string {
+	if modRoot == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(modRoot, "go.mod")) // #nosec G304
+	if err != nil {
+		return ""
+	}
+	f, err := modfile.ParseLax("go.mod", data, nil)
+	if err != nil || f.Go == nil {
+		return ""
+	}
+	return f.Go.Version
 }
 
 type goListOutput struct {

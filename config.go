@@ -43,6 +43,10 @@ const (
 	// without a justification no longer suppress any findings and an error is
 	// reported instead.
 	NoSecRequireJustification GlobalOption = "nosec-require-justification"
+	// Nolint global option makes golangci-lint `//nolint` and `//nolint:gosec` comments suppress every rule.
+	// The gosec command enables it; library callers such as golangci-lint leave it off, because they apply
+	// //nolint themselves and would otherwise see the directive as unused.
+	Nolint GlobalOption = "nolint"
 )
 
 // NoSecTag returns the tag used to disable gosec for a line of code.

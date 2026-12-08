@@ -35,6 +35,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/tools/go/analysis"
@@ -44,6 +45,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/securego/gosec/v2/analyzers"
+	"github.com/securego/gosec/v2/internal/directload"
 	"github.com/securego/gosec/v2/internal/ssautil"
 	"github.com/securego/gosec/v2/issue"
 )
@@ -201,6 +203,8 @@ type Analyzer struct {
 	trackSuppressions bool
 	concurrency       int
 	analyzerSet       *analyzers.AnalyzerSet
+	directLoad        bool
+	directLoadCache   string
 }
 
 // NewAnalyzer builds a new analyzer.
@@ -227,11 +231,17 @@ func NewAnalyzer(conf Config, tests bool, excludeGenerated bool, trackSuppressio
 		stats:             &Metrics{},
 		errors:            make(map[string][]Error),
 		tests:             tests,
-		concurrency:       concurrency,
+		concurrency:       max(concurrency, 1),
 		excludeGenerated:  excludeGenerated,
 		trackSuppressions: trackSuppressions,
 		analyzerSet:       analyzers.NewAnalyzerSet(),
 	}
+}
+
+// SetDirectLoad makes Process type-check module packages without the go command, keeping dependency type data in cacheDir when it is set.
+func (gosec *Analyzer) SetDirectLoad(enabled bool, cacheDir string) {
+	gosec.directLoad = enabled
+	gosec.directLoadCache = cacheDir
 }
 
 // SetConfig updates the analyzer configuration
@@ -284,24 +294,19 @@ func (gosec *Analyzer) LoadAnalyzers(analyzerDefinitions map[string]analyzers.An
 
 // Process kicks off the analysis process for a given package
 func (gosec *Analyzer) Process(buildTags []string, packagePaths ...string) error {
+	groups := groupByModule(packagePaths)
+	if gosec.directLoad && !gosec.tests {
+		groups = gosec.processDirect(buildTags, groups)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	type result struct {
-		pkgPath string
-		pkgs    []*packages.Package
-		issues  []*issue.Issue
-		stats   *Metrics
-		errors  map[string][]Error
-		err     error
-	}
-
-	results := make(chan result, len(packagePaths)) // Buffer for all potential results
-	jobs := make(chan string, len(packagePaths))
-
-	// Fill jobs channel and close it to signal no more work
-	for _, pkgPath := range packagePaths {
-		jobs <- pkgPath
+	batches := gosec.loadBatches(groups)
+	results := make(chan *packageResult, len(batches))
+	jobs := make(chan moduleGroup, len(batches))
+	for _, batch := range batches {
+		jobs <- batch
 	}
 	close(jobs)
 
@@ -311,72 +316,28 @@ func (gosec *Analyzer) Process(buildTags []string, packagePaths ...string) error
 	worker := func() error {
 		for {
 			select {
-			case pkgPath, ok := <-jobs:
+			case batch, ok := <-jobs:
 				if !ok {
-					return nil // Jobs drained, worker done
+					return nil
 				}
 
-				pkgs, err := gosec.load(pkgPath, buildTags)
-				if err != nil {
-					results <- result{pkgPath: pkgPath, err: err}
-					continue
+				r := newPackageResult()
+				pkgs := gosec.loadBatch(batch, buildTags, r.loadErrors)
+				for i, pkg := range pkgs {
+					pkgs[i] = nil
+					gosec.analyze(pkg, r)
 				}
-
-				var funcIssues []*issue.Issue
-				funcStats := &Metrics{}
-				funcErrors := make(map[string][]Error)
-
-				for _, pkg := range pkgs {
-					if pkg.Name == "" {
-						continue
-					}
-
-					errs, err := ParseErrors(pkg)
-					if err != nil {
-						results <- result{
-							pkgPath: pkgPath,
-							err:     fmt.Errorf("parsing errors in pkg %q: %w", pkg.Name, err),
-						}
-						return nil // Parsing error in worker stops this package
-					}
-					// Collect parsing errors if any
-					if len(errs) > 0 {
-						for k, v := range errs {
-							funcErrors[k] = append(funcErrors[k], v...)
-						}
-					}
-
-					// Run AST-based rules (stateless)
-					issues, stats, allIgnores := gosec.checkRules(pkg)
-					funcIssues = append(funcIssues, issues...)
-					funcStats.Merge(stats)
-
-					// Run SSA-based analyzers (stateless)
-					ssaIssues, ssaStats := gosec.checkAnalyzers(pkg, allIgnores)
-					funcIssues = append(funcIssues, ssaIssues...)
-					funcStats.Merge(ssaStats)
-				}
-
-				results <- result{
-					pkgPath: pkgPath,
-					pkgs:    pkgs,
-					issues:  funcIssues,
-					stats:   funcStats,
-					errors:  funcErrors,
-					err:     nil,
-				}
+				results <- r
 			case <-ctx.Done():
-				return ctx.Err() // Early shutdown
+				return ctx.Err()
 			}
 		}
 	}
 
-	// Start workers
 	for i := 0; i < gosec.concurrency; i++ {
 		g.Go(worker)
 	}
 
-	// Wait for workers; first error cancels context via errgroup
 	go func() {
 		if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 			cancel()
@@ -384,19 +345,234 @@ func (gosec *Analyzer) Process(buildTags []string, packagePaths ...string) error
 		close(results)
 	}()
 
-	// Aggregate results
 	for r := range results {
-		if r.err != nil {
-			gosec.AppendError(r.pkgPath, r.err)
-		}
-		gosec.issues = append(gosec.issues, r.issues...)
-		gosec.stats.Merge(r.stats)
-		for file, matches := range r.errors {
-			gosec.errors[file] = append(gosec.errors[file], matches...)
-		}
+		gosec.merge(r)
 	}
 	sortErrors(gosec.errors)
-	return g.Wait() // Return any aggregated error from workers
+	return g.Wait()
+}
+
+type packageResult struct {
+	loadErrors map[string]error
+	issues     []*issue.Issue
+	stats      *Metrics
+	errors     map[string][]Error
+}
+
+func newPackageResult() *packageResult {
+	return &packageResult{loadErrors: make(map[string]error), stats: &Metrics{}, errors: make(map[string][]Error)}
+}
+
+func (gosec *Analyzer) analyze(pkg *packages.Package, r *packageResult) {
+	if pkg.Name == "" {
+		return
+	}
+
+	errs, err := ParseErrors(pkg)
+	if err != nil {
+		r.loadErrors[pkg.PkgPath] = fmt.Errorf("parsing errors in pkg %q: %w", pkg.Name, err)
+		return
+	}
+	for k, v := range errs {
+		r.errors[k] = append(r.errors[k], v...)
+	}
+
+	issues, stats, allIgnores, directiveErrs := gosec.checkRules(pkg)
+	r.issues = append(r.issues, issues...)
+	r.stats.Merge(stats)
+	for k, v := range directiveErrs {
+		r.errors[k] = append(r.errors[k], v...)
+	}
+
+	ssaIssues, ssaStats := gosec.checkAnalyzers(pkg, allIgnores)
+	r.issues = append(r.issues, ssaIssues...)
+	r.stats.Merge(ssaStats)
+}
+
+func (gosec *Analyzer) merge(r *packageResult) {
+	for pkgPath, err := range r.loadErrors {
+		gosec.AppendError(pkgPath, err)
+	}
+	gosec.issues = append(gosec.issues, r.issues...)
+	gosec.stats.Merge(r.stats)
+	for file, matches := range r.errors {
+		gosec.errors[file] = append(gosec.errors[file], matches...)
+	}
+}
+
+// moduleGroup holds packages of one module in the order they were given. root is "" for paths outside a module or that do not exist.
+type moduleGroup struct {
+	root string
+	pkgs []pkgDir
+}
+
+// pkgDir is a package path as given and its absolute folder.
+type pkgDir struct {
+	path, abs string
+}
+
+// groupByModule resolves each package path to its folder and module once, for both loaders.
+func groupByModule(packagePaths []string) []moduleGroup {
+	var groups []moduleGroup
+	index := make(map[string]int)
+	for _, pkgPath := range packagePaths {
+		abspath, err := GetPkgAbsPath(pkgPath)
+		root := ""
+		if err == nil {
+			root = FindModuleRoot(abspath)
+		}
+		i, ok := index[root]
+		if !ok {
+			i = len(groups)
+			index[root] = i
+			groups = append(groups, moduleGroup{root: root})
+		}
+		groups[i].pkgs = append(groups[i].pkgs, pkgDir{path: pkgPath, abs: abspath})
+	}
+	return groups
+}
+
+// processDirect loads the modules inside the working folder with directload and returns the groups it left for go list.
+func (gosec *Analyzer) processDirect(buildTags []string, groups []moduleGroup) []moduleGroup {
+	wd, _ := os.Getwd()
+	var direct, fallback []moduleGroup
+	for _, g := range groups {
+		if g.root != "" && directload.IsWithin(wd, g.root) {
+			direct = append(direct, g)
+			continue
+		}
+		if g.root != "" {
+			gosec.logger.Printf("Loading %s with go list: the module root is outside the working folder", g.root)
+		}
+		fallback = append(fallback, g)
+	}
+	if len(direct) == 0 {
+		return fallback
+	}
+	// As the go command does, the rules use the version of the module holding the working folder, or the runtime's without one.
+	useModuleGoVersion(FindModuleRoot(wd))
+
+	// The salts hash the gosec binary, so they are only worth computing when a cache uses them.
+	var exeHash, salt string
+	if gosec.directLoadCache != "" {
+		exeHash = executableHash()
+		var err error
+		if salt, err = gosec.resultSalt(exeHash); err != nil {
+			gosec.logger.Printf("Not caching results: %v", err)
+		}
+	}
+	cacheResults := salt != ""
+
+	var mu sync.Mutex
+	mergeLocked := func(r *packageResult) {
+		mu.Lock()
+		defer mu.Unlock()
+		gosec.merge(r)
+	}
+	for _, g := range direct {
+		dirs := make([]string, len(g.pkgs))
+		for i, p := range g.pkgs {
+			dirs[i] = p.abs
+		}
+		cfg := directload.Config{
+			ModRoot:     g.root,
+			Root:        wd,
+			BuildTags:   buildTags,
+			Concurrency: gosec.concurrency,
+			CacheDir:    gosec.directLoadCache,
+			Salt:        exeHash,
+			Logf:        gosec.logger.Printf,
+		}
+		if cacheResults {
+			cfg.Cached = func(key string) bool {
+				r, ok := gosec.readResult(g.root, salt, key)
+				if ok {
+					mergeLocked(r)
+				}
+				return ok
+			}
+		}
+		err := directload.Load(cfg, dirs, func(pkg *packages.Package, key string) {
+			r := newPackageResult()
+			gosec.analyze(pkg, r)
+			if cacheResults && key != "" && len(r.loadErrors) == 0 {
+				gosec.writeResult(g.root, salt, key, r)
+			}
+			mergeLocked(r)
+		})
+		switch {
+		case errors.Is(err, directload.ErrUnsupported):
+			gosec.logger.Printf("Loading %s with go list: %v", g.root, err)
+			fallback = append(fallback, g)
+		case err != nil:
+			for _, dir := range dirs {
+				gosec.AppendError(dir, err)
+			}
+		}
+	}
+	return fallback
+}
+
+// Each go list call re-checks every dependency, so calls hold at least minLoadBatch packages to keep their number low.
+// A batch is loaded whole before any of it is analyzed, so maxLoadBatch bounds the syntax and type data each worker holds.
+const (
+	minLoadBatch = 16
+	maxLoadBatch = 64
+)
+
+// One go list call per batch pays its start-up and dependency export cost once instead of once per package.
+func (gosec *Analyzer) loadBatches(groups []moduleGroup) []moduleGroup {
+	var batches []moduleGroup
+	for _, g := range groups {
+		size := 1
+		if g.root != "" {
+			size = min(maxLoadBatch, max(minLoadBatch, (len(g.pkgs)+gosec.concurrency-1)/gosec.concurrency))
+		}
+		for chunk := range slices.Chunk(g.pkgs, size) {
+			batches = append(batches, moduleGroup{root: g.root, pkgs: chunk})
+		}
+	}
+	return batches
+}
+
+func (gosec *Analyzer) loadBatch(batch moduleGroup, buildTags []string, loadErrors map[string]error) []*packages.Package {
+	if batch.root == "" {
+		var pkgs []*packages.Package
+		for _, p := range batch.pkgs {
+			loaded, err := gosec.load(p.path, buildTags)
+			if err != nil {
+				loadErrors[p.path] = err
+			}
+			pkgs = append(pkgs, loaded...)
+		}
+		return pkgs
+	}
+
+	patterns := make([]string, 0, len(batch.pkgs))
+	for _, p := range batch.pkgs {
+		gosec.logger.Println("Import directory:", p.abs)
+		patterns = append(patterns, p.abs)
+	}
+	pkgs, err := gosec.loadModule(batch.root, patterns, buildTags)
+	if err != nil {
+		for _, p := range batch.pkgs {
+			loadErrors[p.path] = fmt.Errorf("loading files from package %q: %w", p.path, err)
+		}
+		return nil
+	}
+	return gosec.selectTestVariants(pkgs)
+}
+
+// loadModule loads the packages in dirs from their module root. Module packages are loaded as a unit:
+// go/packages chunks long filename lists into incomplete packages, losing cross-file type information.
+func (gosec *Analyzer) loadModule(root string, dirs, buildTags []string) ([]*packages.Package, error) {
+	conf := &packages.Config{
+		Mode:       LoadMode | packages.NeedForTest,
+		BuildFlags: CLIBuildTags(buildTags),
+		Tests:      gosec.tests,
+		Dir:        root,
+	}
+	return packages.Load(conf, dirs...)
 }
 
 func (gosec *Analyzer) load(pkgPath string, buildTags []string) ([]*packages.Package, error) {
@@ -433,23 +609,19 @@ func (gosec *Analyzer) load(pkgPath string, buildTags []string) ([]*packages.Pac
 		}
 	}
 
-	// step 2/2: pass in cli encoded build flags to build correctly,
-	// and set Dir to the module root of the package being loaded.
-	conf := &packages.Config{
-		Mode:       LoadMode,
-		BuildFlags: CLIBuildTags(buildTags),
-		Tests:      gosec.tests,
-	}
-	patterns := packageFiles
+	// step 2/2: pass in cli encoded build flags to build correctly.
+	// Keep the ad-hoc file route for sources outside a module.
+	var pkgs []*packages.Package
 	if modRoot := FindModuleRoot(abspath); modRoot != "" {
-		conf.Dir = modRoot
-		// Load module packages as a unit. go/packages chunks long filename
-		// lists into incomplete packages, losing cross-file type information.
-		// Keep the ad-hoc file route for sources outside a module.
-		patterns = []string{abspath}
-		conf.Mode |= packages.NeedForTest
+		pkgs, err = gosec.loadModule(modRoot, []string{abspath}, buildTags)
+	} else {
+		conf := &packages.Config{
+			Mode:       LoadMode,
+			BuildFlags: CLIBuildTags(buildTags),
+			Tests:      gosec.tests,
+		}
+		pkgs, err = packages.Load(conf, packageFiles...)
 	}
-	pkgs, err := packages.Load(conf, patterns...)
 	if err != nil {
 		return []*packages.Package{}, fmt.Errorf("loading files from package %q: %w", pkgPath, err)
 	}
@@ -483,17 +655,21 @@ func (gosec *Analyzer) selectTestVariants(pkgs []*packages.Package) []*packages.
 
 // CheckRules runs analysis on the given package.
 func (gosec *Analyzer) CheckRules(pkg *packages.Package) {
-	issues, stats, ignores := gosec.checkRules(pkg)
+	issues, stats, ignores, directiveErrs := gosec.checkRules(pkg)
 	gosec.issues = append(gosec.issues, issues...)
 	gosec.stats.Merge(stats)
+	for k, v := range directiveErrs {
+		gosec.errors[k] = append(gosec.errors[k], v...)
+	}
 	if gosec.context.Ignores == nil {
 		gosec.context.Ignores = newIgnores()
 	}
 	maps.Copy(gosec.context.Ignores, ignores)
 }
 
-// checkRules runs analysis on the given package (Stateless API).
-func (gosec *Analyzer) checkRules(pkg *packages.Package) ([]*issue.Issue, *Metrics, ignores) {
+// checkRules runs analysis on the given package (Stateless API). It returns invalid nosec directive errors
+// instead of adding them to gosec.errors, so concurrent packages do not share the map and the result cache keeps them.
+func (gosec *Analyzer) checkRules(pkg *packages.Package) ([]*issue.Issue, *Metrics, ignores, map[string][]Error) {
 	gosec.logger.Println("Checking package:", pkg.Name)
 	stats := &Metrics{}
 	allIgnores := newIgnores()
@@ -520,6 +696,7 @@ func (gosec *Analyzer) checkRules(pkg *packages.Package) ([]*issue.Issue, *Metri
 		ruleset:           pkgRuleset,
 		issues:            make([]*issue.Issue, 0, 16),
 		stats:             stats,
+		errors:            make(map[string][]Error),
 		ignoreNosec:       gosec.ignoreNosec,
 		showIgnored:       gosec.showIgnored,
 		trackSuppressions: gosec.trackSuppressions,
@@ -570,7 +747,7 @@ func (gosec *Analyzer) checkRules(pkg *packages.Package) ([]*issue.Issue, *Metri
 		}
 	}
 
-	return visitor.issues, stats, allIgnores
+	return visitor.issues, stats, allIgnores, visitor.errors
 }
 
 // CheckAnalyzers runs analyzers on a given package.
@@ -818,13 +995,6 @@ func (gosec *Analyzer) AppendError(file string, err error) {
 	gosec.errors[file] = errors
 }
 
-// appendErrorAt appends an error tied to a specific source location.
-func (gosec *Analyzer) appendErrorAt(file string, line, column int, err error) {
-	errs := gosec.errors[file]
-	errs = append(errs, *NewError(line, column, err.Error()))
-	gosec.errors[file] = errs
-}
-
 // findNoSecDirective checks if the comment group contains `#nosec` or `//gosec:disable` directive.
 // If found, it returns true and the directive's arguments.
 func findNoSecDirective(group *ast.CommentGroup, noSecDefaultTag, noSecAlternativeTag string) (bool, string) {
@@ -890,6 +1060,7 @@ type astVisitor struct {
 	context           *Context
 	issues            []*issue.Issue
 	stats             *Metrics
+	errors            map[string][]Error // invalid nosec directives, keyed by file
 	ignoreNosec       bool
 	showIgnored       bool
 	trackSuppressions bool
@@ -994,10 +1165,13 @@ func (v *astVisitor) ignore(n ast.Node) (map[string]issue.SuppressionInfo, *ast.
 
 	requireRules, _ := v.gosec.config.IsGlobalEnabled(NoSecRequireRules)
 	requireJustification, _ := v.gosec.config.IsGlobalEnabled(NoSecRequireJustification)
+	honorNolint, _ := v.gosec.config.IsGlobalEnabled(Nolint)
 
 	for _, group := range groups {
 		found, args := findNoSecDirective(group, noSecDefaultTag, noSecAlternativeTag)
-		if !found {
+		// A golangci-lint //nolint cannot name gosec rules or give a `--` justification, so it suppresses every rule,
+		// and only while neither is required; otherwise it is left to golangci-lint, as before gosec read it.
+		if !found && (!honorNolint || requireRules || requireJustification || !slices.ContainsFunc(group.List, nolintsGosecComment)) {
 			continue
 		}
 		v.stats.NumNosec++
@@ -1069,8 +1243,8 @@ func (v *astVisitor) reportInvalidDirective(group *ast.CommentGroup, reason stri
 		return
 	}
 	pos := tokFile.Position(group.Pos())
-	v.gosec.appendErrorAt(tokFile.Name(), pos.Line, pos.Column,
-		fmt.Errorf("invalid nosec directive: %s", reason))
+	file := tokFile.Name()
+	v.errors[file] = append(v.errors[file], *NewError(pos.Line, pos.Column, "invalid nosec directive: "+reason))
 }
 
 // updateIssues updates the issues list with the given issue, handling suppressions.
