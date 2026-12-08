@@ -244,10 +244,7 @@ func main() {
 		})
 
 		It("should detect implicit aliasing in ForRange", func() {
-			major, minor, _ := gosec.GoVersion()
-			if major <= 1 && minor < 22 {
-				runner("G601", testutils.SampleCodeG601)
-			}
+			runner("G601", testutils.SampleCodeG601)
 		})
 	})
 })

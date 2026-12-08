@@ -303,7 +303,7 @@ func (w *sqlQueryWalker) returnsSafeText(fn *types.Func, depth int) bool {
 	if w.visiting[fn] {
 		return true
 	}
-	decl := w.funcDecl(fn)
+	decl := funcDeclOf(fn, w.ctx)
 	if decl == nil || decl.Body == nil || decl.Type.Results == nil || len(decl.Type.Results.List) != 1 ||
 		len(decl.Type.Results.List[0].Names) > 1 {
 		return false
@@ -330,8 +330,9 @@ func (w *sqlQueryWalker) returnsSafeText(fn *types.Func, depth int) bool {
 	return safe && found
 }
 
-func (w *sqlQueryWalker) funcDecl(fn *types.Func) *ast.FuncDecl {
-	file := gosec.ContainingFile(fn, w.ctx)
+// funcDeclOf returns the declaration of fn when it is declared in the package being checked.
+func funcDeclOf(fn *types.Func, ctx *gosec.Context) *ast.FuncDecl {
+	file := gosec.ContainingFile(fn, ctx)
 	if file == nil {
 		return nil
 	}

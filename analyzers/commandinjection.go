@@ -23,15 +23,9 @@ import (
 // CommandInjection returns a configuration for detecting command injection vulnerabilities.
 func CommandInjection() taint.Config {
 	return taint.Config{
+		// Intentional: only remote input is a source; commands from os.Args, env vars or stdin are the operator's choice, so keep them out.
 		Sources: []taint.Source{
-			// Type sources: tainted when received as parameters
 			{Package: "net/http", Name: "Request", Pointer: true},
-			{Package: "bufio", Name: "Reader", Pointer: true},
-			{Package: "bufio", Name: "Scanner", Pointer: true},
-
-			// Function sources
-			{Package: "os", Name: "Args", IsFunc: true},
-			{Package: "os", Name: "Getenv", IsFunc: true},
 		},
 		Sinks: []taint.Sink{
 			// Detect at command creation, not execution (avoids double detection)

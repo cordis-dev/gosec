@@ -18,19 +18,23 @@ func handler(r *http.Request) {
 	cmd.Run()
 }
 `}, 1, gosec.NewConfig()},
+	// Intentionally NOT flagged: commands from arguments, env vars or stdin are chosen by whoever runs the program
 	{[]string{`
 package main
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 )
 
-func dynamicCommand() {
-	userInput := os.Args[1]
-	exec.Command("sh", "-c", userInput).Run()
+func dynamicCommand(in *bufio.Reader) {
+	exec.Command("sh", "-c", os.Args[1]).Run()
+	exec.Command(os.Getenv("EDITOR"), "notes.txt").Run()
+	line, _ := in.ReadString('\n')
+	exec.Command("sh", "-c", line).Run()
 }
-`}, 1, gosec.NewConfig()},
+`}, 0, gosec.NewConfig()},
 	{[]string{`
 package main
 

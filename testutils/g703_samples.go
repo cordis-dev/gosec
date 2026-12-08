@@ -71,19 +71,26 @@ func Foo() {
 	}
 }
 `}, 0, gosec.NewConfig()},
+	// Intentionally NOT flagged: paths from arguments, env vars, stdin or files are chosen by whoever runs the program
 	{[]string{`
 package main
 
 import (
+	"bufio"
 	"os"
 )
 
-func openFromArgs() {
+func openLocal(in *bufio.Reader) {
 	if len(os.Args) > 1 {
 		os.Open(os.Args[1])
 	}
+	os.Create(os.Getenv("LOG_FILE"))
+	name, _ := in.ReadString('\n')
+	os.Remove(name)
+	list, _ := os.ReadFile("files.txt")
+	os.Stat(string(list))
 }
-`}, 1, gosec.NewConfig()},
+`}, 0, gosec.NewConfig()},
 	// True positive: filepath.Clean only normalizes, it does not confine the
 	// path, so ".." in the user input still traverses out of any prefix.
 	{[]string{`
@@ -157,13 +164,13 @@ func handler(r *http.Request) {
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 )
 
-func main() {
-	filename := os.Getenv("FILE")
-	filename, _ = filepath.Abs(filename)
+func absHandler(r *http.Request) {
+	filename, _ := filepath.Abs(r.URL.Query().Get("file"))
 	os.ReadFile(filename)
 }
 `}, 1, gosec.NewConfig()},

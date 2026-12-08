@@ -23,23 +23,10 @@ import (
 // PathTraversal returns a configuration for detecting path traversal vulnerabilities.
 func PathTraversal() taint.Config {
 	return taint.Config{
+		// Intentional: only remote input is a source; paths from os.Args, env vars, stdin or files are the operator's choice, so keep them out.
 		Sources: []taint.Source{
-			// Type sources: tainted when received as function parameters
 			{Package: "net/http", Name: "Request", Pointer: true},
 			{Package: "net/url", Name: "URL", Pointer: true},
-			{Package: "bufio", Name: "Reader", Pointer: true},
-			{Package: "bufio", Name: "Scanner", Pointer: true},
-
-			// Function sources: always produce tainted data
-			{Package: "os", Name: "Args", IsFunc: true},
-			{Package: "os", Name: "Getenv", IsFunc: true},
-			{Package: "os", Name: "ReadFile", IsFunc: true},
-
-			// NOTE: os.File is NOT a source type. Reading from a locally-opened file
-			// with a hardcoded path is not tainted. The file path argument to os.Open
-			// is what the sink checks. If someone opens a file from user input and
-			// then reads from it, the taint flows through the path argument, not the
-			// File type itself.
 		},
 		Sinks: []taint.Sink{
 			{Package: "os", Method: "Open"},

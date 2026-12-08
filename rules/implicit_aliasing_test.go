@@ -15,7 +15,7 @@ var _ = Describe("NewImplicitAliasing", func() {
 		Expect(rule).ShouldNot(BeNil())
 		Expect(nodes).ShouldNot(BeEmpty())
 		Expect(rule.ID()).Should(Equal("G601"))
-		Expect(nodes).Should(HaveLen(3)) // RangeStmt, UnaryExpr, ReturnStmt
+		Expect(nodes).Should(HaveLen(2))
 	})
 
 	It("should initialize with correct metadata", func() {
